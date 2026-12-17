@@ -28,6 +28,10 @@ export function AppThemeProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    const fallbackTimer = setTimeout(() => {
+      if (active) setIsLoaded(true);
+    }, 2500);
+
     AsyncStorage.getItem(THEME_STORAGE_KEY)
       .then((saved) => {
         if (!active) return;
@@ -39,10 +43,12 @@ export function AppThemeProvider({ children }: { children: React.ReactNode }) {
         // Default to system if storage fails
       })
       .finally(() => {
+        clearTimeout(fallbackTimer);
         if (active) setIsLoaded(true);
       });
     return () => {
       active = false;
+      clearTimeout(fallbackTimer);
     };
   }, []);
 

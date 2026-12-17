@@ -1,10 +1,8 @@
 # Gurudatta Treding Company
 
-[![Download Latest Signed APK](https://img.shields.io/badge/Download-Latest%20Signed%20APK-059669?style=for-the-badge&logo=android)](https://github.com/<OWNER>/<REPO>/releases/latest)
+[![Download Latest Signed APK](https://img.shields.io/badge/Download-Latest%20Signed%20APK-059669?style=for-the-badge&logo=android)](https://github.com/rahulrathod2002/gurudatta-treding-company/releases/latest)
 
-**Latest Signed Android APK:** [Download from GitHub Releases](https://github.com/<OWNER>/<REPO>/releases/latest)
-
-> Replace `<OWNER>/<REPO>` above with your GitHub username and repository name once pushed.
+**Latest Signed Android APK:** [Download from GitHub Releases](https://github.com/rahulrathod2002/gurudatta-treding-company/releases/latest)
 
 ---
 

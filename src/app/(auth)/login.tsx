@@ -20,7 +20,7 @@ import { loginSchema } from '@/schemas/validation';
 
 export default function LoginScreen() {
   const { colors, isDark, toggleTheme } = useAppTheme();
-  const { signIn, setupInitialAdmin } = useAuth();
+  const { signIn, setupInitialAdmin, authError } = useAuth();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -28,6 +28,7 @@ export default function LoginScreen() {
   const [isSetupMode, setIsSetupMode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const activeError = errorMsg ?? authError;
 
   const handleSubmit = async () => {
     setErrorMsg(null);
@@ -137,9 +138,9 @@ export default function LoginScreen() {
               autoCapitalize="none"
             />
 
-            {errorMsg ? (
+            {activeError ? (
               <View style={[styles.errorBox, { backgroundColor: colors.dangerSoft }]}>
-                <Text style={[styles.errorBoxText, { color: colors.danger }]}>{errorMsg}</Text>
+                <Text style={[styles.errorBoxText, { color: colors.danger }]}>{activeError}</Text>
               </View>
             ) : null}
 
