@@ -11,12 +11,18 @@ export const loginSchema = z.object({
 
 export const partySchema = z.object({
   name: z.string().trim().min(2, 'Party name is required').max(100),
-  type: z.enum(['Supplier', 'Customer', 'Both']),
+  type: z.enum(['Supplier', 'Customer', 'Both', 'Labour', 'Driver/Vehicle']),
   phone: z
     .string()
     .trim()
     .regex(/^[0-9+\-\s]{7,15}$/, 'Enter a valid 10-digit phone number'),
   villageCity: z.string().trim().min(2, 'Village / City is required').max(80),
+  vehicleNumber: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase().replace(/\s+/g, ''))
+    .optional()
+    .or(z.literal('')),
   gstNumber: z.string().trim().max(20).optional().or(z.literal('')),
   notes: z.string().trim().max(300).optional().or(z.literal('')),
 });
@@ -67,9 +73,15 @@ export const partyPaymentSchema = z.object({
   partyId: z.string().trim().min(1, 'Party is required'),
   partyName: z.string().trim().min(1, 'Party name is required'),
   date: z.string().regex(dateRegex, 'Use YYYY-MM-DD format'),
-  direction: z.enum(['PAYMENT_RECEIVED', 'PAYMENT_GIVEN']),
+  direction: z.enum(['PAYMENT_RECEIVED', 'PAYMENT_GIVEN', 'SERVICE_DUE']),
   amount: z.coerce.number().positive('Amount must be greater than 0'),
   paymentMode: z.enum(['Cash', 'UPI', 'Bank']),
+  vehicleNumber: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase().replace(/\s+/g, ''))
+    .optional()
+    .or(z.literal('')),
   description: z.string().trim().min(2, 'Enter payment remark').max(200),
 });
 
@@ -86,4 +98,19 @@ export const expenseSchema = z.object({
   description: z.string().trim().min(2, 'Description is required').max(200),
   amount: z.coerce.number().positive('Expense amount must be greater than 0'),
   paymentMode: z.enum(['Cash', 'UPI', 'Bank']),
+  vehicleNumber: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase().replace(/\s+/g, ''))
+    .optional()
+    .or(z.literal('')),
+  partyName: z.string().trim().max(100).optional().or(z.literal('')),
+});
+
+export const companySchema = z.object({
+  name: z.string().trim().min(2, 'Company name is required').max(100),
+  subtitle: z.string().trim().max(120).optional().or(z.literal('')),
+  address: z.string().trim().max(200).optional().or(z.literal('')),
+  phone: z.string().trim().max(20).optional().or(z.literal('')),
+  gstNumber: z.string().trim().max(20).optional().or(z.literal('')),
 });

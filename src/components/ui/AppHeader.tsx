@@ -1,7 +1,9 @@
-import { ArrowLeft, Moon, Sun } from 'lucide-react-native';
-import React from 'react';
+import { ArrowLeft, Building2, ChevronDown, Moon, Sun } from 'lucide-react-native';
+import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { CompanySwitcherModal } from '@/components/CompanySwitcherModal';
+import { useCompany } from '@/context/CompanyContext';
 import { useAppTheme } from '@/context/ThemeContext';
 
 interface AppHeaderProps {
@@ -9,10 +11,19 @@ interface AppHeaderProps {
   subtitle?: string;
   onBack?: () => void;
   rightSlot?: React.ReactNode;
+  showCompanyBadge?: boolean;
 }
 
-export function AppHeader({ title, subtitle, onBack, rightSlot }: AppHeaderProps) {
+export function AppHeader({
+  title,
+  subtitle,
+  onBack,
+  rightSlot,
+  showCompanyBadge = false,
+}: AppHeaderProps) {
   const { colors, isDark, toggleTheme } = useAppTheme();
+  const { activeCompany } = useCompany();
+  const [switcherOpen, setSwitcherOpen] = useState(false);
 
   return (
     <View
@@ -36,9 +47,28 @@ export function AppHeader({ title, subtitle, onBack, rightSlot }: AppHeaderProps
           </Pressable>
         ) : null}
         <View style={styles.titleWrap}>
-          <Text style={[styles.title, { color: colors.text }]} numberOfLines={1}>
-            {title}
-          </Text>
+          {showCompanyBadge ? (
+            <Pressable
+              onPress={() => setSwitcherOpen(true)}
+              style={({ pressed }) => [
+                styles.companyPill,
+                {
+                  backgroundColor: colors.accentSoft,
+                  borderColor: colors.border,
+                  opacity: pressed ? 0.75 : 1,
+                },
+              ]}>
+              <Building2 size={13} color={colors.accent} />
+              <Text style={[styles.companyPillText, { color: colors.accent }]} numberOfLines={1}>
+                {activeCompany.name}
+              </Text>
+              <ChevronDown size={13} color={colors.accent} />
+            </Pressable>
+          ) : (
+            <Text style={[styles.title, { color: colors.text }]} numberOfLines={1}>
+              {title}
+            </Text>
+          )}
           {subtitle ? (
             <Text style={[styles.subtitle, { color: colors.textSecondary }]} numberOfLines={1}>
               {subtitle}
@@ -67,6 +97,8 @@ export function AppHeader({ title, subtitle, onBack, rightSlot }: AppHeaderProps
           )}
         </Pressable>
       </View>
+
+      <CompanySwitcherModal visible={switcherOpen} onClose={() => setSwitcherOpen(false)} />
     </View>
   );
 }
@@ -89,11 +121,27 @@ const styles = StyleSheet.create({
   },
   titleWrap: {
     flex: 1,
+    gap: 2,
   },
   title: {
     fontSize: 18,
     fontWeight: '800',
     letterSpacing: -0.2,
+  },
+  companyPill: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+  },
+  companyPillText: {
+    fontSize: 14,
+    fontWeight: '800',
+    flexShrink: 1,
   },
   subtitle: {
     fontSize: 12,

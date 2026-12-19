@@ -2,7 +2,6 @@ import { router, useFocusEffect } from 'expo-router';
 import { Trash2, UserPlus, X } from 'lucide-react-native';
 import React, { useCallback, useState } from 'react';
 import {
-  Alert,
   FlatList,
   Modal,
   Pressable,
@@ -20,6 +19,7 @@ import {
   PrimaryButton,
 } from '@/components/ui/FormControls';
 import { useAuth } from '@/context/AuthContext';
+import { useDialog } from '@/context/DialogContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import {
   adminCreateStaffUser,
@@ -32,6 +32,7 @@ import type { UserProfile, UserRole } from '@/types/models';
 export default function UsersManagementScreen() {
   const { colors } = useAppTheme();
   const { user, hasRole } = useAuth();
+  const { showAlert, showConfirm } = useDialog();
   const isAdmin = hasRole('admin');
 
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -48,9 +49,9 @@ export default function UsersManagementScreen() {
       const data = await listUsers();
       setUsers(data);
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to load users');
+      showAlert('Error', err instanceof Error ? err.message : 'Failed to load users', 'danger');
     }
-  }, [isAdmin]);
+  }, [isAdmin, showAlert]);
 
   useFocusEffect(
     useCallback(() => {
@@ -60,7 +61,7 @@ export default function UsersManagementScreen() {
 
   const handleCreateStaff = async () => {
     if (displayName.trim().length < 2 || !email.includes('@') || password.length < 6) {
-      Alert.alert('Check Input', 'Enter valid name, email, and password (min 6 chars).');
+      showAlert('Check Input', 'Enter valid name, email, and password (min 6 chars).', 'warning');
       return;
     }
     setCreating(true);
@@ -71,9 +72,9 @@ export default function UsersManagementScreen() {
       setPassword('');
       setModalOpen(false);
       await loadUsers();
-      Alert.alert('Staff Created', 'User can now sign in with their email and password.');
+      showAlert('Staff Created', 'User can now sign in with their email and password.', 'success');
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to create staff');
+      showAlert('Error', err instanceof Error ? err.message : 'Failed to create staff', 'danger');
     } finally {
       setCreating(false);
     }
@@ -81,7 +82,7 @@ export default function UsersManagementScreen() {
 
   const handleRoleChange = async (target: UserProfile, nextRole: UserRole) => {
     if (target.uid === user?.uid) {
-      Alert.alert('Protected', 'You cannot demote your own currently signed-in admin account.');
+      showAlert('Protected', 'You cannot demote your own currently signed-in admin account.', 'warning');
       return;
     }
     await updateUserRoleOrStatus(target.uid, { role: nextRole });
@@ -90,28 +91,23 @@ export default function UsersManagementScreen() {
 
   const confirmDeleteUser = (target: UserProfile) => {
     if (target.uid === user?.uid) {
-      Alert.alert('Protected', 'You cannot delete your own currently signed-in admin account.');
+      showAlert('Protected', 'You cannot delete your own currently signed-in admin account.', 'warning');
       return;
     }
-    Alert.alert(
-      'Permanently Remove Staff?',
-      `Permanently remove ${target.displayName} (${target.email}) from Firestore users? Their app access will be revoked immediately.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete Permanently',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await deleteUserProfile(target.uid);
-              await loadUsers();
-            } catch (err) {
-              Alert.alert('Delete Failed', err instanceof Error ? err.message : 'Unable to delete');
-            }
-          },
-        },
-      ]
-    );
+    showConfirm({
+      title: 'Permanently Remove Staff?',
+      message: `Permanently delete ${target.displayName} (${target.email}) from Firestore users? Their app access will be revoked immediately.`,
+      confirmLabel: 'Delete Permanently',
+      tone: 'danger',
+      onConfirm: async () => {
+        try {
+          await deleteUserProfile(target.uid);
+          await loadUsers();
+        } catch (err) {
+          showAlert('Delete Failed', err instanceof Error ? err.message : 'Unable to delete', 'danger');
+        }
+      },
+    });
   };
 
   if (!isAdmin) {

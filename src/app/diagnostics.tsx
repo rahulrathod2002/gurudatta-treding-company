@@ -2,12 +2,13 @@ import { router } from 'expo-router';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { CheckCircle2, Database, Play, Trash2, XCircle } from 'lucide-react-native';
 import React, { useEffect, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/ui/AppHeader';
 import { Card, PrimaryButton } from '@/components/ui/FormControls';
 import { useAuth } from '@/context/AuthContext';
+import { useDialog } from '@/context/DialogContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { clearAppCache, getAllCacheStats } from '@/services/cacheService';
 import { auth, db, firebaseConfig } from '@/services/firebase';
@@ -23,6 +24,7 @@ interface HealthResult {
 export default function DiagnosticsScreen() {
   const { colors } = useAppTheme();
   const { user } = useAuth();
+  const { showAlert } = useDialog();
 
   const [testing, setTesting] = useState(false);
   const [health, setHealth] = useState<HealthResult | null>(null);
@@ -97,7 +99,7 @@ export default function DiagnosticsScreen() {
   const handleClearCache = async () => {
     await clearAppCache();
     await refreshCacheStats();
-    Alert.alert('Cache Cleared', 'Local AsyncStorage read cache has been reset.');
+    showAlert('Cache Cleared', 'Local AsyncStorage read cache has been reset.', 'success');
   };
 
   return (

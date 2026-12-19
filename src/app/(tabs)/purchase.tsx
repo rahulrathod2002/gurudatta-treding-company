@@ -1,9 +1,8 @@
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
-import { ChevronDown, FileText, Share2, Trash2 } from 'lucide-react-native';
-import React, { useCallback, useMemo, useState } from 'react';
+import { ChevronDown, Edit3, FileText, Share2, Trash2, X } from 'lucide-react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -24,6 +23,8 @@ import {
   PrimaryButton,
 } from '@/components/ui/FormControls';
 import { useAuth } from '@/context/AuthContext';
+import { useCompany } from '@/context/CompanyContext';
+import { useDialog } from '@/context/DialogContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { purchaseSchema } from '@/schemas/validation';
 import { sharePurchaseBillPdf } from '@/services/pdfService';
@@ -33,6 +34,8 @@ import {
   fetchInventoryList,
   fetchPartiesPage,
   fetchPurchasesPage,
+  getPurchaseById,
+  updatePurchase,
 } from '@/services/tradingService';
 import type { InventoryItem, Party, PurchaseEntry, WeightUnit } from '@/types/models';
 import {
@@ -46,18 +49,33 @@ import {
 export default function PurchaseScreen() {
   const { colors } = useAppTheme();
   const { user, hasRole } = useAuth();
+  const { activeCompany, activeCompanyId } = useCompany();
+  const { showAlert, showConfirm, showDialog } = useDialog();
+  const { editId } = useLocalSearchParams<{ editId?: string }>();
   const isAdmin = hasRole('admin');
+  const canEdit = hasRole('admin', 'accountant');
 
   const [tab, setTab] = useState<'new' | 'history'>('new');
+  const [editingEntry, setEditingEntry] = useState<PurchaseEntry | null>(null);
   const [parties, setParties] = useState<Party[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
 
   // Form state
   const [date, setDate] = useState(getTodayISO());
-  const [selectedParty, setSelectedParty] = useState<Party | null>(null);
+  const [partySelection, setPartySelection] = useState<{
+    companyId: string;
+    party: Party | null;
+  }>({ companyId: activeCompanyId, party: null });
+  const selectedParty =
+    partySelection.companyId === activeCompanyId ? partySelection.party : null;
   const [stocking, setStocking] = useState('');
-  const [selectedInvId, setSelectedInvId] = useState<string | undefined>(undefined);
+  const [invSelection, setInvSelection] = useState<{
+    companyId: string;
+    id: string | undefined;
+  }>({ companyId: activeCompanyId, id: undefined });
+  const selectedInvId =
+    invSelection.companyId === activeCompanyId ? invSelection.id : undefined;
   const [vehicleNumber, setVehicleNumber] = useState('');
   const [weightStr, setWeightStr] = useState('');
   const [unit, setUnit] = useState<WeightUnit>('Quintal');
@@ -73,13 +91,63 @@ export default function PurchaseScreen() {
   const [hasMore, setHasMore] = useState(false);
   const [loadingList, setLoadingList] = useState(false);
   const [sharingId, setSharingId] = useState<string | null>(null);
+  const handledEditIdRef = useRef<string | null>(null);
+
+  const resetForm = useCallback(() => {
+    setEditingEntry(null);
+    setDate(getTodayISO());
+    setStocking('');
+    setInvSelection({ companyId: activeCompanyId, id: undefined });
+    setVehicleNumber('');
+    setWeightStr('');
+    setRateStr('');
+    setOtherChargesStr('0');
+    setPaidAmountStr('0');
+    setNotes('');
+  }, [activeCompanyId]);
+
+  const startEdit = useCallback(
+    (item: PurchaseEntry, partyList: Party[] = parties) => {
+      const matchedParty =
+        partyList.find((p) => p.id === item.partyId) ??
+        ({
+          id: item.partyId,
+          name: item.partyName,
+          type: 'Supplier',
+          phone: '',
+          villageCity: '',
+          balance: 0,
+          totalPurchases: 0,
+          totalSales: 0,
+          totalPaid: 0,
+          totalReceived: 0,
+          createdAt: item.createdAt,
+          updatedAt: item.createdAt,
+        } as Party);
+
+      setEditingEntry(item);
+      setDate(item.date);
+      setPartySelection({ companyId: activeCompanyId, party: matchedParty });
+      setStocking(item.stocking);
+      setInvSelection({ companyId: activeCompanyId, id: item.inventoryItemId });
+      setVehicleNumber(item.vehicleNumber);
+      setWeightStr(String(item.weightOfLoad));
+      setUnit(item.unit);
+      setRateStr(String(item.rate));
+      setOtherChargesStr(String(item.otherCharges || 0));
+      setPaidAmountStr(String(item.paidAmount || 0));
+      setNotes(item.notes || '');
+      setTab('new');
+    },
+    [activeCompanyId, parties]
+  );
 
   const loadInitial = useCallback(async () => {
     try {
       const [partyPage, invList, purPage] = await Promise.all([
-        fetchPartiesPage(),
-        fetchInventoryList(),
-        fetchPurchasesPage(),
+        fetchPartiesPage(null, activeCompanyId),
+        fetchInventoryList(activeCompanyId),
+        fetchPurchasesPage(null, activeCompanyId),
       ]);
       setParties(partyPage.items);
       setInventory(invList);
@@ -89,13 +157,42 @@ export default function PurchaseScreen() {
     } catch {
       // Handled gracefully if offline
     }
-  }, []);
+  }, [activeCompanyId]);
 
   useFocusEffect(
     useCallback(() => {
       loadInitial();
     }, [loadInitial])
   );
+
+  useEffect(() => {
+    if (!editId) {
+      handledEditIdRef.current = null;
+      return;
+    }
+    if (!canEdit || handledEditIdRef.current === editId) return;
+    handledEditIdRef.current = editId;
+    let active = true;
+    const localMatch = purchases.find((p) => p.id === editId);
+    const loadPromise = localMatch
+      ? Promise.resolve(localMatch)
+      : getPurchaseById(editId, activeCompanyId);
+
+    loadPromise
+      .then((found) => {
+        if (active && found) {
+          startEdit(found);
+        }
+        if (active) {
+          router.setParams({ editId: undefined });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [editId, canEdit, purchases, activeCompanyId, startEdit]);
 
   const calc = useMemo(() => {
     const w = parseFloat(weightStr) || 0;
@@ -126,36 +223,45 @@ export default function PurchaseScreen() {
     });
 
     if (!parsed.success) {
-      Alert.alert('Validation Error', parsed.error.issues[0]?.message ?? 'Check form fields');
+      showAlert('Validation Error', parsed.error.issues[0]?.message ?? 'Check form fields', 'warning');
       return;
     }
 
     setSaving(true);
     try {
-      const created = await createPurchase(parsed.data, user);
-      setStocking('');
-      setSelectedInvId(undefined);
-      setVehicleNumber('');
-      setWeightStr('');
-      setRateStr('');
-      setOtherChargesStr('0');
-      setPaidAmountStr('0');
-      setNotes('');
-      await loadInitial();
-
-      Alert.alert(
-        'Purchase Bill Saved',
-        `Bill ${created.billNumber} saved to Firestore. You can share its PDF anytime from Bills History.`,
-        [
-          { text: 'OK' },
-          {
-            text: 'View History',
-            onPress: () => setTab('history'),
-          },
-        ]
-      );
+      if (editingEntry) {
+        const updated = await updatePurchase(editingEntry, parsed.data, activeCompanyId);
+        resetForm();
+        await loadInitial();
+        showDialog({
+          title: 'Purchase Bill Updated',
+          message: `Bill ${updated.billNumber} updated across Stock, Party Balance & Daily Stats.`,
+          tone: 'success',
+          actions: [
+            { label: 'OK', variant: 'outline' },
+            { label: 'View History', variant: 'primary', onPress: () => setTab('history') },
+          ],
+        });
+      } else {
+        const created = await createPurchase(parsed.data, user, activeCompanyId);
+        resetForm();
+        await loadInitial();
+        showDialog({
+          title: 'Purchase Bill Saved',
+          message: `Bill ${created.billNumber} saved to Firestore. You can share its PDF anytime from Bills History.`,
+          tone: 'success',
+          actions: [
+            { label: 'OK', variant: 'outline' },
+            {
+              label: 'View History',
+              variant: 'primary',
+              onPress: () => setTab('history'),
+            },
+          ],
+        });
+      }
     } catch (err) {
-      Alert.alert('Save Failed', err instanceof Error ? err.message : 'Could not save purchase');
+      showAlert('Save Failed', err instanceof Error ? err.message : 'Could not save purchase', 'danger');
     } finally {
       setSaving(false);
     }
@@ -165,7 +271,7 @@ export default function PurchaseScreen() {
     if (!hasMore || loadingList || !cursor) return;
     setLoadingList(true);
     try {
-      const page = await fetchPurchasesPage(cursor);
+      const page = await fetchPurchasesPage(cursor, activeCompanyId);
       setPurchases((prev) => [...prev, ...page.items]);
       setCursor(page.lastDoc);
       setHasMore(page.hasMore);
@@ -176,32 +282,27 @@ export default function PurchaseScreen() {
 
   const confirmDelete = (item: PurchaseEntry) => {
     if (!isAdmin) return;
-    Alert.alert(
-      'Permanently Delete Purchase Bill?',
-      `Permanently delete ${item.billNumber} (${formatCurrency(item.totalAmount)}) from Firestore? It cannot be recovered, and stock/party balance will be reversed.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await deletePurchase(item);
-              await loadInitial();
-            } catch (err) {
-              Alert.alert('Error', err instanceof Error ? err.message : 'Delete failed');
-            }
-          },
-        },
-      ]
-    );
+    showConfirm({
+      title: 'Permanently Delete Purchase Bill?',
+      message: `Permanently delete ${item.billNumber} (${formatCurrency(item.totalAmount)}) from Firestore? It will be removed completely without a recycle bin, and stock/party balance will be reversed.`,
+      confirmLabel: 'Delete Permanently',
+      tone: 'danger',
+      onConfirm: async () => {
+        try {
+          await deletePurchase(item, activeCompanyId);
+          await loadInitial();
+        } catch (err) {
+          showAlert('Error', err instanceof Error ? err.message : 'Delete failed', 'danger');
+        }
+      },
+    });
   };
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top']}>
       <AppHeader
         title="Purchase Entry"
-        subtitle="Auto-generate Purchase Bill & update stock"
+        subtitle={`${activeCompany.name} • Auto Purchase Bill`}
       />
 
       <View style={[styles.modeBar, { backgroundColor: colors.card, borderBottomColor: colors.border }]}>
@@ -212,7 +313,7 @@ export default function PurchaseScreen() {
             { backgroundColor: tab === 'new' ? colors.primary : colors.backgroundElement },
           ]}>
           <Text style={[styles.modeText, { color: tab === 'new' ? '#FFFFFF' : colors.textSecondary }]}>
-            + New Purchase
+            {editingEntry ? `Editing ${editingEntry.billNumber}` : '+ New Purchase'}
           </Text>
         </Pressable>
         <Pressable
@@ -236,6 +337,17 @@ export default function PurchaseScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.flex}>
           <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+            {editingEntry ? (
+              <View style={[styles.editBanner, { backgroundColor: colors.accentSoft, borderColor: colors.accent }]}>
+                <Text style={[styles.editBannerText, { color: colors.accent }]}>
+                  Editing Bill {editingEntry.billNumber} • All changes update Stock, Party &amp; Daily Stats
+                </Text>
+                <Pressable onPress={resetForm} style={styles.cancelEditBtn}>
+                  <X size={16} color={colors.accent} />
+                  <Text style={[styles.cancelEditText, { color: colors.accent }]}>Cancel</Text>
+                </Pressable>
+              </View>
+            ) : null}
             <Card>
               <FieldInput
                 label="Date (YYYY-MM-DD)"
@@ -279,7 +391,7 @@ export default function PurchaseScreen() {
                           key={inv.id}
                           onPress={() => {
                             setStocking(inv.name);
-                            setSelectedInvId(inv.id);
+                            setInvSelection({ companyId: activeCompanyId, id: inv.id });
                             setUnit(inv.unit);
                             if (!rateStr && inv.lastRate > 0) {
                               setRateStr(String(inv.lastRate));
@@ -316,7 +428,7 @@ export default function PurchaseScreen() {
                 value={stocking}
                 onChangeText={(val) => {
                   setStocking(val);
-                  setSelectedInvId(undefined);
+                  setInvSelection({ companyId: activeCompanyId, id: undefined });
                 }}
                 placeholder="e.g. Soybean Grade A"
               />
@@ -412,7 +524,7 @@ export default function PurchaseScreen() {
               </View>
 
               <PrimaryButton
-                title="Save Purchase & Generate Bill"
+                title={editingEntry ? `Update Bill ${editingEntry.billNumber}` : 'Save Purchase & Generate Bill'}
                 onPress={handleSave}
                 loading={saving}
                 variant="accent"
@@ -450,9 +562,14 @@ export default function PurchaseScreen() {
                     {formatDateDisplay(item.date)} • {item.vehicleNumber}
                   </Text>
                 </View>
-                <Text style={[styles.billTotal, { color: colors.text }]}>
-                  {formatCurrency(item.totalAmount)}
-                </Text>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={[styles.billTotal, { color: colors.text }]}>
+                    {formatCurrency(item.totalAmount)}
+                  </Text>
+                  <Text style={[styles.billDue, { color: item.balanceAmount > 0 ? colors.danger : colors.success }]}>
+                    Paid {formatCurrency(item.paidAmount)} • Due {formatCurrency(item.balanceAmount)}
+                  </Text>
+                </View>
               </View>
 
               <Text style={[styles.billParty, { color: colors.text }]}>{item.partyName}</Text>
@@ -467,9 +584,9 @@ export default function PurchaseScreen() {
                   onPress={async () => {
                     setSharingId(item.id);
                     try {
-                      await sharePurchaseBillPdf(item);
+                      await sharePurchaseBillPdf(item, activeCompany);
                     } catch (e) {
-                      Alert.alert('PDF Error', e instanceof Error ? e.message : 'PDF failed');
+                      showAlert('PDF Error', e instanceof Error ? e.message : 'PDF failed', 'danger');
                     } finally {
                       setSharingId(null);
                     }
@@ -486,6 +603,14 @@ export default function PurchaseScreen() {
                     {sharingId === item.id ? 'Generating PDF...' : 'Share Bill PDF'}
                   </Text>
                 </Pressable>
+                {canEdit ? (
+                  <Pressable
+                    onPress={() => startEdit(item)}
+                    accessibilityLabel="Edit purchase bill"
+                    style={[styles.delBtn, { backgroundColor: colors.backgroundElement }]}>
+                    <Edit3 size={16} color={colors.primary} />
+                  </Pressable>
+                ) : null}
                 {isAdmin ? (
                   <Pressable
                     onPress={() => confirmDelete(item)}
@@ -504,7 +629,12 @@ export default function PurchaseScreen() {
         parties={parties}
         defaultNewType="Supplier"
         onClose={() => setPickerOpen(false)}
-        onSelect={setSelectedParty}
+        onSelect={(p) => {
+          setPartySelection({ companyId: activeCompanyId, party: p });
+          if (p.vehicleNumber && !vehicleNumber.trim()) {
+            setVehicleNumber(p.vehicleNumber);
+          }
+        }}
         onPartyCreated={(p) => setParties((prev) => [p, ...prev])}
       />
     </SafeAreaView>
@@ -561,8 +691,22 @@ const styles = StyleSheet.create({
   billNo: { fontSize: 15, fontWeight: '800' },
   billDate: { fontSize: 12, marginTop: 2 },
   billTotal: { fontSize: 17, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  billDue: { fontSize: 11, fontWeight: '700', marginTop: 2, fontVariant: ['tabular-nums'] },
   billParty: { fontSize: 15, fontWeight: '700' },
   billMeta: { fontSize: 13, fontVariant: ['tabular-nums'] },
+  editBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  editBannerText: { flex: 1, fontSize: 12, fontWeight: '700' },
+  cancelEditBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 4, paddingHorizontal: 8 },
+  cancelEditText: { fontSize: 12, fontWeight: '800' },
   billActions: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginTop: 4 },
   pdfBtn: {
     flex: 1,

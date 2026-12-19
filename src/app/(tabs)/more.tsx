@@ -2,8 +2,11 @@ import { router } from 'expo-router';
 import {
   Activity,
   BarChart3,
+  BookOpen,
   Boxes,
+  Building2,
   ChevronRight,
+  ClipboardList,
   LogOut,
   Moon,
   Receipt,
@@ -12,12 +15,14 @@ import {
   Users,
 } from 'lucide-react-native';
 import React from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/ui/AppHeader';
 import { Card, ChipSelector, PrimaryButton } from '@/components/ui/FormControls';
 import { useAuth } from '@/context/AuthContext';
+import { useCompany } from '@/context/CompanyContext';
+import { useDialog } from '@/context/DialogContext';
 import { useAppTheme, type ThemePreference } from '@/context/ThemeContext';
 
 function MenuItem({
@@ -52,15 +57,20 @@ function MenuItem({
 export default function MoreScreen() {
   const { colors, isDark, preference, setThemePreference, toggleTheme } = useAppTheme();
   const { user, signOut, hasRole } = useAuth();
+  const { activeCompany, companies } = useCompany();
+  const { showConfirm } = useDialog();
 
   const canViewFinance = hasRole('admin', 'accountant');
   const isAdmin = hasRole('admin');
 
   const handleSignOut = () => {
-    Alert.alert('Sign Out', 'Sign out from this device? Cached auto-login will be cleared.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Sign Out', style: 'destructive', onPress: () => signOut() },
-    ]);
+    showConfirm({
+      title: 'Sign Out',
+      message: 'Sign out from this device? Cached auto-login will be cleared.',
+      confirmLabel: 'Sign Out',
+      tone: 'danger',
+      onConfirm: () => signOut(),
+    });
   };
 
   return (
@@ -124,6 +134,27 @@ export default function MoreScreen() {
           <Text style={[styles.menuSectionTitle, { color: colors.textMuted }]}>
             BUSINESS MODULES
           </Text>
+
+          <MenuItem
+            title="Companies (Multi-Company)"
+            subtitle={`Active: ${activeCompany.name} (${companies.length} total)`}
+            icon={<Building2 size={18} color={colors.primary} />}
+            onPress={() => router.push('/companies')}
+          />
+
+          <MenuItem
+            title="Stock Statement & Movement"
+            subtitle="Who sent, who sold, available stock, filters & PDF"
+            icon={<ClipboardList size={18} color={colors.accent} />}
+            onPress={() => router.push('/stock-statement')}
+          />
+
+          <MenuItem
+            title="Party Bill Record (Hisaab-Kitab)"
+            subtitle="Unique parties, receivable, advance, settlement & PDF"
+            icon={<BookOpen size={18} color={colors.primary} />}
+            onPress={() => router.push('/party-bills')}
+          />
 
           {canViewFinance ? (
             <MenuItem

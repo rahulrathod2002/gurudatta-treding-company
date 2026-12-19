@@ -1,7 +1,6 @@
 import { Lock, LogIn, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react-native';
 import React, { useState } from 'react';
 import {
-  Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -15,12 +14,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Card, FieldInput, PrimaryButton } from '@/components/ui/FormControls';
 import { useAuth } from '@/context/AuthContext';
+import { useDialog } from '@/context/DialogContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { loginSchema } from '@/schemas/validation';
 
 export default function LoginScreen() {
   const { colors, isDark, toggleTheme } = useAppTheme();
   const { signIn, setupInitialAdmin, authError } = useAuth();
+  const { showAlert } = useDialog();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -173,9 +174,10 @@ export default function LoginScreen() {
 
           <Pressable
             onPress={() =>
-              Alert.alert(
+              showAlert(
                 'Cached Auto-Login',
-                'After your first successful sign-in, your session and role are persisted via AsyncStorage + SecureStore so future launches open directly to your Dashboard.'
+                'After your first successful sign-in, your session and role are persisted via AsyncStorage + SecureStore so future launches open directly to your Dashboard.',
+                'info'
               )
             }
             style={styles.helpBtn}>

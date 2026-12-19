@@ -1,7 +1,6 @@
 import { Plus, Search, X } from 'lucide-react-native';
 import React, { useMemo, useState } from 'react';
 import {
-  Alert,
   FlatList,
   Modal,
   Pressable,
@@ -13,6 +12,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ChipSelector, FieldInput, PrimaryButton } from '@/components/ui/FormControls';
+import { useCompany } from '@/context/CompanyContext';
+import { useDialog } from '@/context/DialogContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { partySchema } from '@/schemas/validation';
 import { createParty } from '@/services/tradingService';
@@ -37,6 +38,8 @@ export function PartyPickerModal({
   onPartyCreated,
 }: PartyPickerModalProps) {
   const { colors } = useAppTheme();
+  const { activeCompanyId } = useCompany();
+  const { showAlert } = useDialog();
   const [search, setSearch] = useState('');
   const [showCreate, setShowCreate] = useState(false);
 
@@ -44,6 +47,7 @@ export function PartyPickerModal({
   const [type, setType] = useState<PartyType>(defaultNewType);
   const [phone, setPhone] = useState('');
   const [villageCity, setVillageCity] = useState('');
+  const [vehicleNumber, setVehicleNumber] = useState('');
   const [saving, setSaving] = useState(false);
 
   const filtered = useMemo(() => {
@@ -53,6 +57,7 @@ export function PartyPickerModal({
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.villageCity.toLowerCase().includes(q) ||
+        (p.vehicleNumber ?? '').toLowerCase().includes(q) ||
         p.phone.includes(q)
     );
   }, [parties, search]);
@@ -63,25 +68,27 @@ export function PartyPickerModal({
       type,
       phone,
       villageCity,
+      vehicleNumber,
       gstNumber: '',
       notes: '',
     });
     if (!parsed.success) {
-      Alert.alert('Check Details', parsed.error.issues[0]?.message ?? 'Invalid party details');
+      showAlert('Check Details', parsed.error.issues[0]?.message ?? 'Invalid party details', 'warning');
       return;
     }
     setSaving(true);
     try {
-      const created = await createParty(parsed.data);
+      const created = await createParty(parsed.data, activeCompanyId);
       onPartyCreated(created);
       onSelect(created);
       setName('');
       setPhone('');
       setVillageCity('');
+      setVehicleNumber('');
       setShowCreate(false);
       onClose();
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to create party');
+      showAlert('Error', err instanceof Error ? err.message : 'Failed to create party', 'danger');
     } finally {
       setSaving(false);
     }
@@ -121,7 +128,7 @@ export function PartyPickerModal({
             />
             <ChipSelector
               label="Party Type"
-              options={['Supplier', 'Customer', 'Both'] as const}
+              options={['Supplier', 'Customer', 'Both', 'Labour', 'Driver/Vehicle'] as const}
               value={type}
               onChange={setType}
             />
@@ -137,6 +144,13 @@ export function PartyPickerModal({
               value={villageCity}
               onChangeText={setVillageCity}
               placeholder="e.g. Baramati"
+            />
+            <FieldInput
+              label="Vehicle Number (Optional)"
+              value={vehicleNumber}
+              onChangeText={(v) => setVehicleNumber(v.toUpperCase())}
+              placeholder="e.g. MH12AB1234"
+              autoCapitalize="characters"
             />
             <PrimaryButton title="Save & Select Party" onPress={handleQuickCreate} loading={saving} />
           </View>
@@ -182,7 +196,9 @@ export function PartyPickerModal({
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.partyName, { color: colors.text }]}>{item.name}</Text>
                     <Text style={[styles.partySub, { color: colors.textSecondary }]}>
-                      {item.type} • {item.villageCity} • {item.phone}
+                      {item.type}
+                      {item.vehicleNumber ? ` • ${item.vehicleNumber}` : ''}
+                      {` • ${item.villageCity} • ${item.phone}`}
                     </Text>
                   </View>
                   <Text

@@ -3,6 +3,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   BarChart3,
+  BookOpen,
   Boxes,
   Plus,
   Receipt,
@@ -22,6 +23,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { Card, StatTile } from '@/components/ui/FormControls';
 import { useAuth } from '@/context/AuthContext';
+import { useCompany } from '@/context/CompanyContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import {
   emptyDailyStats,
@@ -42,6 +44,7 @@ import {
 export default function DashboardScreen() {
   const { colors } = useAppTheme();
   const { user, hasRole } = useAuth();
+  const { activeCompany, activeCompanyId } = useCompany();
   const canViewPnl = hasRole('admin', 'accountant');
 
   const today = getTodayISO();
@@ -52,22 +55,26 @@ export default function DashboardScreen() {
   const loadData = useCallback(async () => {
     try {
       const [cachedStats, cachedInv] = await Promise.all([
-        canViewPnl ? getCachedDailyStats(today) : Promise.resolve(emptyDailyStats(today)),
-        getCachedInventory(),
+        canViewPnl
+          ? getCachedDailyStats(today, activeCompanyId)
+          : Promise.resolve(emptyDailyStats(today)),
+        getCachedInventory(activeCompanyId),
       ]);
       if (canViewPnl) setStats(cachedStats);
-      if (cachedInv.length > 0) setInventory(cachedInv);
+      setInventory(cachedInv);
 
       const [freshStats, freshInv] = await Promise.all([
-        canViewPnl ? fetchDailyStats(today) : Promise.resolve(emptyDailyStats(today)),
-        fetchInventoryList(),
+        canViewPnl
+          ? fetchDailyStats(today, activeCompanyId)
+          : Promise.resolve(emptyDailyStats(today)),
+        fetchInventoryList(activeCompanyId),
       ]);
       if (canViewPnl) setStats(freshStats);
       setInventory(freshInv);
     } catch {
       // Keep cached data if offline
     }
-  }, [canViewPnl, today]);
+  }, [canViewPnl, today, activeCompanyId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -88,8 +95,9 @@ export default function DashboardScreen() {
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top']}>
       <AppHeader
-        title="Gurudatta Treding"
+        title={activeCompany.name}
         subtitle={`${user?.displayName ?? 'Staff'} • ${(user?.role ?? 'operator').toUpperCase()}`}
+        showCompanyBadge
         rightSlot={
           <Pressable
             onPress={onRefresh}
@@ -291,6 +299,38 @@ export default function DashboardScreen() {
               <Text style={[styles.actionText, { color: colors.text }]}>P&amp;L Report</Text>
             </Pressable>
           ) : null}
+
+          <Pressable
+            onPress={() => router.push('/stock-statement')}
+            style={({ pressed }) => [
+              styles.actionCard,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+                opacity: pressed ? 0.8 : 1,
+              },
+            ]}>
+            <View style={[styles.actionIcon, { backgroundColor: colors.accentSoft }]}>
+              <Boxes size={20} color={colors.accent} />
+            </View>
+            <Text style={[styles.actionText, { color: colors.text }]}>Stock Statement</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => router.push('/party-bills')}
+            style={({ pressed }) => [
+              styles.actionCard,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+                opacity: pressed ? 0.8 : 1,
+              },
+            ]}>
+            <View style={[styles.actionIcon, { backgroundColor: colors.backgroundElement }]}>
+              <BookOpen size={20} color={colors.primary} />
+            </View>
+            <Text style={[styles.actionText, { color: colors.text }]}>Party Bill Record</Text>
+          </Pressable>
         </View>
 
         <Card>

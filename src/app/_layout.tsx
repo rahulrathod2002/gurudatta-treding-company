@@ -13,6 +13,8 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { AuthProvider, useAuth } from '@/context/AuthContext';
+import { CompanyProvider } from '@/context/CompanyContext';
+import { DialogProvider } from '@/context/DialogContext';
 import { AppThemeProvider, useAppTheme } from '@/context/ThemeContext';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -52,12 +54,15 @@ function RootNavigator() {
     <ThemeProvider value={isDark ? DarkTheme : DefaultTheme}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
       <Stack screenOptions={{ headerShown: false }}>
-        <Stack.Screen name="(auth)" />
+        <Stack.Screen name="(auth)/login" />
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="party/[id]" />
+        <Stack.Screen name="party-bills" />
         <Stack.Screen name="expenses" />
         <Stack.Screen name="profit-loss" />
+        <Stack.Screen name="stock-statement" />
         <Stack.Screen name="inventory" />
+        <Stack.Screen name="companies" />
         <Stack.Screen name="diagnostics" />
         <Stack.Screen name="users" />
       </Stack>
@@ -78,9 +83,13 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <AppThemeProvider>
-        <AuthProvider>
-          <RootNavigator />
-        </AuthProvider>
+        <DialogProvider>
+          <AuthProvider>
+            <CompanyProvider>
+              <RootNavigator />
+            </CompanyProvider>
+          </AuthProvider>
+        </DialogProvider>
       </AppThemeProvider>
     </SafeAreaProvider>
   );

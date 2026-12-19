@@ -1,13 +1,13 @@
 import { router, useFocusEffect } from 'expo-router';
-import { Plus, Trash2, X } from 'lucide-react-native';
-import React, { useCallback, useState } from 'react';
+import { Edit3, Plus, Search, Trash2, X } from 'lucide-react-native';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
-  Alert,
   FlatList,
   Modal,
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -20,6 +20,8 @@ import {
   PrimaryButton,
 } from '@/components/ui/FormControls';
 import { useAuth } from '@/context/AuthContext';
+import { useCompany } from '@/context/CompanyContext';
+import { useDialog } from '@/context/DialogContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import {
   deleteInventoryItem,
@@ -32,10 +34,13 @@ import { formatCurrency, formatWeight } from '@/utils/formatters';
 export default function InventoryScreen() {
   const { colors } = useAppTheme();
   const { hasRole } = useAuth();
+  const { activeCompany, activeCompanyId } = useCompany();
+  const { showAlert, showConfirm } = useDialog();
   const canEdit = hasRole('admin', 'accountant');
   const isAdmin = hasRole('admin');
 
   const [items, setItems] = useState<InventoryItem[]>([]);
+  const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
   const [name, setName] = useState('');
@@ -47,12 +52,12 @@ export default function InventoryScreen() {
 
   const loadItems = useCallback(async () => {
     try {
-      const list = await fetchInventoryList();
+      const list = await fetchInventoryList(activeCompanyId);
       setItems(list);
     } catch {
       // ignore
     }
-  }, []);
+  }, [activeCompanyId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -81,23 +86,26 @@ export default function InventoryScreen() {
 
   const handleSave = async () => {
     if (name.trim().length < 2) {
-      Alert.alert('Validation', 'Commodity name is required');
+      showAlert('Validation', 'Commodity name is required', 'warning');
       return;
     }
     setSaving(true);
     try {
-      await upsertInventoryItem({
-        id: editingId,
-        name,
-        unit,
-        currentStock: parseFloat(stockStr) || 0,
-        lastRate: parseFloat(rateStr) || 0,
-        hsnCode,
-      });
+      await upsertInventoryItem(
+        {
+          id: editingId,
+          name,
+          unit,
+          currentStock: parseFloat(stockStr) || 0,
+          lastRate: parseFloat(rateStr) || 0,
+          hsnCode,
+        },
+        activeCompanyId
+      );
       setModalOpen(false);
       await loadItems();
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to save stock');
+      showAlert('Error', err instanceof Error ? err.message : 'Failed to save stock', 'danger');
     } finally {
       setSaving(false);
     }
@@ -105,32 +113,38 @@ export default function InventoryScreen() {
 
   const confirmDelete = (item: InventoryItem) => {
     if (!isAdmin) return;
-    Alert.alert(
-      'Permanently Delete Item?',
-      `Permanently delete "${item.name}" from Firestore inventory? This cannot be undone.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete Permanently',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await deleteInventoryItem(item.id);
-              await loadItems();
-            } catch (err) {
-              Alert.alert('Delete Failed', err instanceof Error ? err.message : 'Unable to delete');
-            }
-          },
-        },
-      ]
-    );
+    showConfirm({
+      title: 'Permanently Delete Item?',
+      message: `Permanently delete "${item.name}" from Firestore inventory? Nothing is moved to any recycle bin.`,
+      confirmLabel: 'Delete Permanently',
+      tone: 'danger',
+      onConfirm: async () => {
+        try {
+          await deleteInventoryItem(item.id, activeCompanyId);
+          await loadItems();
+        } catch (err) {
+          showAlert('Delete Failed', err instanceof Error ? err.message : 'Unable to delete', 'danger');
+        }
+      },
+    });
   };
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (i) =>
+        i.name.toLowerCase().includes(q) ||
+        (i.hsnCode ?? '').toLowerCase().includes(q) ||
+        i.unit.toLowerCase().includes(q)
+    );
+  }, [items, search]);
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top']}>
       <AppHeader
         title="Inventory & Stock"
-        subtitle="Updated automatically by Purchase & Sales"
+        subtitle={`${activeCompany.name} • Live Stock`}
         onBack={() => router.back()}
         rightSlot={
           canEdit ? (
@@ -144,54 +158,74 @@ export default function InventoryScreen() {
         }
       />
 
+      <View style={styles.searchWrap}>
+        <View
+          style={[styles.searchBox, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <Search size={17} color={colors.textMuted} />
+          <TextInput
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search commodity, HSN, unit..."
+            placeholderTextColor={colors.textMuted}
+            style={[styles.searchInput, { color: colors.text }]}
+          />
+        </View>
+      </View>
+
       <FlatList
-        data={items}
+        data={filteredItems}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.list}
         ListEmptyComponent={
           <Text style={[styles.empty, { color: colors.textMuted }]}>
-            No inventory items yet.
+            No inventory items found.
           </Text>
         }
         renderItem={({ item }) => (
-          <Pressable onPress={() => (canEdit ? openEditor(item) : undefined)}>
-            <Card>
-              <View style={styles.row}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.name, { color: colors.text }]}>{item.name}</Text>
-                  <Text style={[styles.sub, { color: colors.textSecondary }]}>
-                    Rate: {formatCurrency(item.lastRate)}/{item.unit}
-                    {item.hsnCode ? ` • HSN: ${item.hsnCode}` : ''}
-                  </Text>
-                </View>
-                <View
+          <Card>
+            <View style={styles.row}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.name, { color: colors.text }]}>{item.name}</Text>
+                <Text style={[styles.sub, { color: colors.textSecondary }]}>
+                  Rate: {formatCurrency(item.lastRate)}/{item.unit}
+                  {item.hsnCode ? ` • HSN: ${item.hsnCode}` : ''}
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.pill,
+                  {
+                    backgroundColor:
+                      item.currentStock <= 5 ? colors.warningSoft : colors.successSoft,
+                  },
+                ]}>
+                <Text
                   style={[
-                    styles.pill,
+                    styles.pillText,
                     {
-                      backgroundColor:
-                        item.currentStock <= 5 ? colors.warningSoft : colors.successSoft,
+                      color: item.currentStock <= 5 ? colors.warning : colors.success,
                     },
                   ]}>
-                  <Text
-                    style={[
-                      styles.pillText,
-                      {
-                        color: item.currentStock <= 5 ? colors.warning : colors.success,
-                      },
-                    ]}>
-                    {formatWeight(item.currentStock, item.unit)}
-                  </Text>
-                </View>
-                {isAdmin ? (
-                  <Pressable
-                    onPress={() => confirmDelete(item)}
-                    style={[styles.delBtn, { backgroundColor: colors.dangerSoft }]}>
-                    <Trash2 size={15} color={colors.danger} />
-                  </Pressable>
-                ) : null}
+                  {formatWeight(item.currentStock, item.unit)}
+                </Text>
               </View>
-            </Card>
-          </Pressable>
+              {canEdit ? (
+                <Pressable
+                  onPress={() => openEditor(item)}
+                  accessibilityLabel="Edit stock item"
+                  style={[styles.delBtn, { backgroundColor: colors.backgroundElement }]}>
+                  <Edit3 size={15} color={colors.primary} />
+                </Pressable>
+              ) : null}
+              {isAdmin ? (
+                <Pressable
+                  onPress={() => confirmDelete(item)}
+                  style={[styles.delBtn, { backgroundColor: colors.dangerSoft }]}>
+                  <Trash2 size={15} color={colors.danger} />
+                </Pressable>
+              ) : null}
+            </View>
+          </Card>
         )}
       />
 
@@ -264,6 +298,17 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   addBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  searchWrap: { paddingHorizontal: 16, paddingTop: 12 },
+  searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+  },
+  searchInput: { flex: 1, fontSize: 14 },
   list: { padding: 16, gap: 10, paddingBottom: 32 },
   empty: { textAlign: 'center', marginTop: 40, fontSize: 14 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },

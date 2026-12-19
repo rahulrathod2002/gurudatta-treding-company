@@ -1,9 +1,8 @@
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
-import { AlertTriangle, ChevronDown, FileText, Share2, Trash2 } from 'lucide-react-native';
-import React, { useCallback, useMemo, useState } from 'react';
+import { AlertTriangle, ChevronDown, Edit3, FileText, Share2, Trash2, X } from 'lucide-react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -24,6 +23,8 @@ import {
   PrimaryButton,
 } from '@/components/ui/FormControls';
 import { useAuth } from '@/context/AuthContext';
+import { useCompany } from '@/context/CompanyContext';
+import { useDialog } from '@/context/DialogContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { saleSchema } from '@/schemas/validation';
 import { shareSaleBillPdf } from '@/services/pdfService';
@@ -33,7 +34,9 @@ import {
   fetchInventoryList,
   fetchPartiesPage,
   fetchSalesPage,
+  getSaleById,
   InsufficientStockError,
+  updateSale,
 } from '@/services/tradingService';
 import type { InventoryItem, Party, SaleEntry, WeightUnit } from '@/types/models';
 import {
@@ -47,17 +50,32 @@ import {
 export default function SalesScreen() {
   const { colors } = useAppTheme();
   const { user, hasRole } = useAuth();
+  const { activeCompany, activeCompanyId } = useCompany();
+  const { showAlert, showConfirm, showDialog } = useDialog();
+  const { editId } = useLocalSearchParams<{ editId?: string }>();
   const isAdmin = hasRole('admin');
+  const canEdit = hasRole('admin', 'accountant');
 
   const [tab, setTab] = useState<'new' | 'history'>('new');
+  const [editingEntry, setEditingEntry] = useState<SaleEntry | null>(null);
   const [parties, setParties] = useState<Party[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
 
   // Form state
   const [date, setDate] = useState(getTodayISO());
-  const [selectedParty, setSelectedParty] = useState<Party | null>(null);
-  const [selectedInv, setSelectedInv] = useState<InventoryItem | null>(null);
+  const [partySelection, setPartySelection] = useState<{
+    companyId: string;
+    party: Party | null;
+  }>({ companyId: activeCompanyId, party: null });
+  const selectedParty =
+    partySelection.companyId === activeCompanyId ? partySelection.party : null;
+  const [invSelection, setInvSelection] = useState<{
+    companyId: string;
+    item: InventoryItem | null;
+  }>({ companyId: activeCompanyId, item: null });
+  const selectedInv =
+    invSelection.companyId === activeCompanyId ? invSelection.item : null;
   const [particular, setParticular] = useState('');
   const [vehicleNumber, setVehicleNumber] = useState('');
   const [weightStr, setWeightStr] = useState('');
@@ -75,13 +93,76 @@ export default function SalesScreen() {
   const [hasMore, setHasMore] = useState(false);
   const [loadingList, setLoadingList] = useState(false);
   const [sharingId, setSharingId] = useState<string | null>(null);
+  const handledEditIdRef = useRef<string | null>(null);
+
+  const resetForm = useCallback(() => {
+    setEditingEntry(null);
+    setDate(getTodayISO());
+    setParticular('');
+    setInvSelection({ companyId: activeCompanyId, item: null });
+    setVehicleNumber('');
+    setWeightStr('');
+    setRateStr('');
+    setGstPercentStr('0');
+    setReceivedAmountStr('0');
+    setNotes('');
+  }, [activeCompanyId]);
+
+  const startEdit = useCallback(
+    (item: SaleEntry, partyList: Party[] = parties, invList: InventoryItem[] = inventory) => {
+      const matchedParty =
+        partyList.find((p) => p.id === item.partyId) ??
+        ({
+          id: item.partyId,
+          name: item.partyName,
+          type: 'Customer',
+          phone: '',
+          villageCity: '',
+          balance: 0,
+          totalPurchases: 0,
+          totalSales: 0,
+          totalPaid: 0,
+          totalReceived: 0,
+          createdAt: item.createdAt,
+          updatedAt: item.createdAt,
+        } as Party);
+
+      const matchedInv =
+        invList.find((inv) => inv.id === item.inventoryItemId) ??
+        ({
+          id: item.inventoryItemId,
+          name: item.particular,
+          unit: item.unit,
+          currentStock: 0,
+          lastRate: item.rate,
+          hsnCode: item.hsnCode,
+          updatedAt: item.createdAt,
+        } as InventoryItem);
+
+      setEditingEntry(item);
+      setDate(item.date);
+      setPartySelection({ companyId: activeCompanyId, party: matchedParty });
+      setInvSelection({ companyId: activeCompanyId, item: matchedInv });
+      setParticular(item.particular);
+      setHsnCode(item.hsnCode);
+      setGstPercentStr(String(item.gstPercent || 0));
+      setVehicleNumber(item.vehicleNumber);
+      setWeightStr(String(item.weightOfLoad));
+      setUnit(item.unit);
+      setRateStr(String(item.rate));
+      setReceivedAmountStr(String(item.receivedAmount || 0));
+      setNotes(item.notes || '');
+      setTab('new');
+    },
+    [activeCompanyId, parties, inventory]
+  );
 
   const loadInitial = useCallback(async () => {
     try {
       const [partyPage, invList, salesPage] = await Promise.all([
-        fetchPartiesPage(),
-        fetchInventoryList(),
-        fetchSalesPage(),
+        fetchPartiesPage(null, activeCompanyId),
+        fetchInventoryList(activeCompanyId),
+        fetchSalesPage(null, activeCompanyId),
       ]);
       setParties(partyPage.items);
       setInventory(invList);
@@ -91,13 +172,42 @@ export default function SalesScreen() {
     } catch {
       // Offline resilient
     }
-  }, []);
+  }, [activeCompanyId]);
 
   useFocusEffect(
     useCallback(() => {
       loadInitial();
     }, [loadInitial])
   );
+
+  useEffect(() => {
+    if (!editId) {
+      handledEditIdRef.current = null;
+      return;
+    }
+    if (!canEdit || handledEditIdRef.current === editId) return;
+    handledEditIdRef.current = editId;
+    let active = true;
+    const localMatch = sales.find((s) => s.id === editId);
+    const loadPromise = localMatch
+      ? Promise.resolve(localMatch)
+      : getSaleById(editId, activeCompanyId);
+
+    loadPromise
+      .then((found) => {
+        if (active && found) {
+          startEdit(found);
+        }
+        if (active) {
+          router.setParams({ editId: undefined });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [editId, canEdit, sales, activeCompanyId, startEdit]);
 
   const calc = useMemo(() => {
     const w = parseFloat(weightStr) || 0;
@@ -111,8 +221,15 @@ export default function SalesScreen() {
     return { amount, gstAmount, totalAmount, balanceAmount, weight: w };
   }, [weightStr, rateStr, gstPercentStr, receivedAmountStr]);
 
+  const availableStock =
+    selectedInv === null
+      ? 0
+      : editingEntry && editingEntry.inventoryItemId === selectedInv.id
+        ? roundMoney(selectedInv.currentStock + editingEntry.weightOfLoad)
+        : selectedInv.currentStock;
+
   const lowStockWarning =
-    selectedInv !== null && calc.weight > 0 && calc.weight > selectedInv.currentStock;
+    selectedInv !== null && calc.weight > 0 && calc.weight > availableStock;
 
   const submitSale = async (allowNegative: boolean) => {
     if (!user) return;
@@ -133,44 +250,56 @@ export default function SalesScreen() {
     });
 
     if (!parsed.success) {
-      Alert.alert('Validation Error', parsed.error.issues[0]?.message ?? 'Check form fields');
+      showAlert('Validation Error', parsed.error.issues[0]?.message ?? 'Check form fields', 'warning');
       return;
     }
 
     setSaving(true);
     try {
-      const created = await createSale(parsed.data, user, allowNegative);
-      setParticular('');
-      setVehicleNumber('');
-      setWeightStr('');
-      setRateStr('');
-      setReceivedAmountStr('0');
-      setNotes('');
-      await loadInitial();
-
-      Alert.alert(
-        'Sell Bill Saved',
-        `Invoice ${created.billNumber} saved to Firestore. You can share its PDF anytime from Sales History.`,
-        [
-          { text: 'OK' },
-          {
-            text: 'View History',
-            onPress: () => setTab('history'),
-          },
-        ]
-      );
+      if (editingEntry) {
+        const updated = await updateSale(editingEntry, parsed.data, allowNegative, activeCompanyId);
+        resetForm();
+        await loadInitial();
+        showDialog({
+          title: 'Sell Bill Updated',
+          message: `Invoice ${updated.billNumber} updated across Stock, Party Balance & Daily Stats.`,
+          tone: 'success',
+          actions: [
+            { label: 'OK', variant: 'outline' },
+            { label: 'View History', variant: 'primary', onPress: () => setTab('history') },
+          ],
+        });
+      } else {
+        const created = await createSale(parsed.data, user, allowNegative, activeCompanyId);
+        resetForm();
+        await loadInitial();
+        showDialog({
+          title: 'Sell Bill Saved',
+          message: `Invoice ${created.billNumber} saved to Firestore. You can share its PDF anytime from Sales History.`,
+          tone: 'success',
+          actions: [
+            { label: 'OK', variant: 'outline' },
+            {
+              label: 'View History',
+              variant: 'primary',
+              onPress: () => setTab('history'),
+            },
+          ],
+        });
+      }
     } catch (err) {
       if (err instanceof InsufficientStockError) {
-        Alert.alert(
-          'Insufficient Stock Warning',
-          `Available stock is only ${formatWeight(err.available, err.unit)}. Do you still want to record this sale?`,
-          [
-            { text: 'Adjust Weight', style: 'cancel' },
-            { text: 'Proceed Anyway', onPress: () => submitSale(true) },
-          ]
-        );
+        showConfirm({
+          title: 'Insufficient Stock Warning',
+          message: `Available stock is only ${formatWeight(err.available, err.unit)}. Do you still want to record this sale?`,
+          cancelLabel: 'Adjust Weight',
+          confirmLabel: 'Proceed Anyway',
+          tone: 'warning',
+          confirmVariant: 'accent',
+          onConfirm: () => submitSale(true),
+        });
       } else {
-        Alert.alert('Save Failed', err instanceof Error ? err.message : 'Could not save sale');
+        showAlert('Save Failed', err instanceof Error ? err.message : 'Could not save sale', 'danger');
       }
     } finally {
       setSaving(false);
@@ -181,7 +310,7 @@ export default function SalesScreen() {
     if (!hasMore || loadingList || !cursor) return;
     setLoadingList(true);
     try {
-      const page = await fetchSalesPage(cursor);
+      const page = await fetchSalesPage(cursor, activeCompanyId);
       setSales((prev) => [...prev, ...page.items]);
       setCursor(page.lastDoc);
       setHasMore(page.hasMore);
@@ -192,32 +321,27 @@ export default function SalesScreen() {
 
   const confirmDelete = (item: SaleEntry) => {
     if (!isAdmin) return;
-    Alert.alert(
-      'Delete Sell Bill?',
-      `Delete ${item.billNumber} (${formatCurrency(item.totalAmount)})? Stock and party balance will be restored.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await deleteSale(item);
-              await loadInitial();
-            } catch (err) {
-              Alert.alert('Error', err instanceof Error ? err.message : 'Delete failed');
-            }
-          },
-        },
-      ]
-    );
+    showConfirm({
+      title: 'Permanently Delete Sell Bill?',
+      message: `Permanently delete ${item.billNumber} (${formatCurrency(item.totalAmount)}) from Firestore? It will be removed completely without a recycle bin, and stock/party balance will be restored.`,
+      confirmLabel: 'Delete Permanently',
+      tone: 'danger',
+      onConfirm: async () => {
+        try {
+          await deleteSale(item, activeCompanyId);
+          await loadInitial();
+        } catch (err) {
+          showAlert('Error', err instanceof Error ? err.message : 'Delete failed', 'danger');
+        }
+      },
+    });
   };
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top']}>
       <AppHeader
         title="Sell Entry"
-        subtitle="HSN Sell Invoice & automatic stock deduction"
+        subtitle={`${activeCompany.name} • HSN Sell Invoice`}
       />
 
       <View style={[styles.modeBar, { backgroundColor: colors.card, borderBottomColor: colors.border }]}>
@@ -228,7 +352,7 @@ export default function SalesScreen() {
             { backgroundColor: tab === 'new' ? colors.primary : colors.backgroundElement },
           ]}>
           <Text style={[styles.modeText, { color: tab === 'new' ? '#FFFFFF' : colors.textSecondary }]}>
-            + New Sale
+            {editingEntry ? `Editing ${editingEntry.billNumber}` : '+ New Sale'}
           </Text>
         </Pressable>
         <Pressable
@@ -252,6 +376,17 @@ export default function SalesScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.flex}>
           <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+            {editingEntry ? (
+              <View style={[styles.editBanner, { backgroundColor: colors.successSoft, borderColor: colors.success }]}>
+                <Text style={[styles.editBannerText, { color: colors.success }]}>
+                  Editing Invoice {editingEntry.billNumber} • All changes update Stock, Party &amp; Daily Stats
+                </Text>
+                <Pressable onPress={resetForm} style={styles.cancelEditBtn}>
+                  <X size={16} color={colors.success} />
+                  <Text style={[styles.cancelEditText, { color: colors.success }]}>Cancel</Text>
+                </Pressable>
+              </View>
+            ) : null}
             <Card>
               <FieldInput
                 label="Date (YYYY-MM-DD)"
@@ -300,7 +435,7 @@ export default function SalesScreen() {
                           <Pressable
                             key={inv.id}
                             onPress={() => {
-                              setSelectedInv(inv);
+                              setInvSelection({ companyId: activeCompanyId, item: inv });
                               setParticular(inv.name);
                               setUnit(inv.unit);
                               if (inv.hsnCode) setHsnCode(inv.hsnCode);
@@ -403,8 +538,7 @@ export default function SalesScreen() {
                 <View style={[styles.warnBox, { backgroundColor: colors.warningSoft }]}>
                   <AlertTriangle size={16} color={colors.warning} />
                   <Text style={[styles.warnText, { color: colors.warning }]}>
-                    Entered weight exceeds available stock (
-                    {formatWeight(selectedInv.currentStock, selectedInv.unit)}).
+                    Entered weight exceeds available stock ({formatWeight(availableStock, selectedInv.unit)}).
                   </Text>
                 </View>
               ) : null}
@@ -458,7 +592,7 @@ export default function SalesScreen() {
               </View>
 
               <PrimaryButton
-                title="Save Sale & Generate Sell Bill"
+                title={editingEntry ? `Update Invoice ${editingEntry.billNumber}` : 'Save Sale & Generate Sell Bill'}
                 onPress={() => submitSale(false)}
                 loading={saving}
                 icon={<FileText size={18} color="#FFFFFF" />}
@@ -495,9 +629,14 @@ export default function SalesScreen() {
                     {formatDateDisplay(item.date)} • HSN {item.hsnCode} • {item.vehicleNumber}
                   </Text>
                 </View>
-                <Text style={[styles.billTotal, { color: colors.text }]}>
-                  {formatCurrency(item.totalAmount)}
-                </Text>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={[styles.billTotal, { color: colors.text }]}>
+                    {formatCurrency(item.totalAmount)}
+                  </Text>
+                  <Text style={[styles.billDue, { color: item.balanceAmount > 0 ? colors.accent : colors.success }]}>
+                    Recvd {formatCurrency(item.receivedAmount)} • Due {formatCurrency(item.balanceAmount)}
+                  </Text>
+                </View>
               </View>
 
               <Text style={[styles.billParty, { color: colors.text }]}>{item.partyName}</Text>
@@ -512,9 +651,9 @@ export default function SalesScreen() {
                   onPress={async () => {
                     setSharingId(item.id);
                     try {
-                      await shareSaleBillPdf(item);
+                      await shareSaleBillPdf(item, activeCompany);
                     } catch (e) {
-                      Alert.alert('PDF Error', e instanceof Error ? e.message : 'PDF failed');
+                      showAlert('PDF Error', e instanceof Error ? e.message : 'PDF failed', 'danger');
                     } finally {
                       setSharingId(null);
                     }
@@ -531,6 +670,14 @@ export default function SalesScreen() {
                     {sharingId === item.id ? 'Generating PDF...' : 'Share Sell Bill PDF'}
                   </Text>
                 </Pressable>
+                {canEdit ? (
+                  <Pressable
+                    onPress={() => startEdit(item)}
+                    accessibilityLabel="Edit sell bill"
+                    style={[styles.delBtn, { backgroundColor: colors.backgroundElement }]}>
+                    <Edit3 size={16} color={colors.primary} />
+                  </Pressable>
+                ) : null}
                 {isAdmin ? (
                   <Pressable
                     onPress={() => confirmDelete(item)}
@@ -549,7 +696,12 @@ export default function SalesScreen() {
         parties={parties}
         defaultNewType="Customer"
         onClose={() => setPickerOpen(false)}
-        onSelect={setSelectedParty}
+        onSelect={(p) => {
+          setPartySelection({ companyId: activeCompanyId, party: p });
+          if (p.vehicleNumber && !vehicleNumber.trim()) {
+            setVehicleNumber(p.vehicleNumber);
+          }
+        }}
         onPartyCreated={(p) => setParties((prev) => [p, ...prev])}
       />
     </SafeAreaView>
@@ -617,8 +769,22 @@ const styles = StyleSheet.create({
   billNo: { fontSize: 15, fontWeight: '800' },
   billDate: { fontSize: 12, marginTop: 2 },
   billTotal: { fontSize: 17, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  billDue: { fontSize: 11, fontWeight: '700', marginTop: 2, fontVariant: ['tabular-nums'] },
   billParty: { fontSize: 15, fontWeight: '700' },
   billMeta: { fontSize: 13, fontVariant: ['tabular-nums'] },
+  editBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  editBannerText: { flex: 1, fontSize: 12, fontWeight: '700' },
+  cancelEditBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 4, paddingHorizontal: 8 },
+  cancelEditText: { fontSize: 12, fontWeight: '800' },
   billActions: {
     flexDirection: 'row',
     justifyContent: 'space-between',

@@ -38,51 +38,87 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    // Auto-increment bill counters (PUR-YYYY-XXXX, SAL-YYYY-XXXX)
+    // Multi-company registry & isolated per-company subcollections
+    match /companies/{companyId} {
+      allow read: if isStaff();
+      allow create, update: if isAccountantOrAdmin();
+      allow delete: if isAdmin();
+
+      match /counters/{counterId} {
+        allow read, write: if isStaff();
+      }
+      match /inventory/{itemId} {
+        allow read, create, update: if isStaff();
+        allow delete: if isAdmin();
+      }
+      match /parties/{partyId} {
+        allow read, create, update: if isStaff();
+        allow delete: if isAdmin();
+      }
+      match /partyLedger/{entryId} {
+        allow read, create: if isStaff();
+        allow update: if isAccountantOrAdmin();
+        allow delete: if isAdmin();
+      }
+      match /purchases/{purchaseId} {
+        allow read, create: if isStaff();
+        allow update: if isAccountantOrAdmin();
+        allow delete: if isAdmin();
+      }
+      match /sales/{saleId} {
+        allow read, create: if isStaff();
+        allow update: if isAccountantOrAdmin();
+        allow delete: if isAdmin();
+      }
+      match /dailyExpenses/{expenseId} {
+        allow read, create, update: if isAccountantOrAdmin();
+        allow delete: if isAdmin();
+      }
+      match /dailyStats/{dateId} {
+        allow read: if isAccountantOrAdmin();
+        allow create, update: if isStaff();
+        allow delete: if isAdmin();
+      }
+    }
+
+    // Default company root collections (backward compatible with existing data)
     match /counters/{counterId} {
       allow read, write: if isStaff();
     }
 
-    // Commodity stock / inventory
     match /inventory/{itemId} {
       allow read, create, update: if isStaff();
       allow delete: if isAdmin();
     }
 
-    // Parties (Suppliers / Customers / Both)
     match /parties/{partyId} {
       allow read, create, update: if isStaff();
       allow delete: if isAdmin();
     }
 
-    // Party ledger transactions (Purchase, Sale, Jama, Udhar)
     match /partyLedger/{entryId} {
       allow read, create: if isStaff();
       allow update: if isAccountantOrAdmin();
       allow delete: if isAdmin();
     }
 
-    // Purchase entries & bills
     match /purchases/{purchaseId} {
       allow read, create: if isStaff();
       allow update: if isAccountantOrAdmin();
       allow delete: if isAdmin();
     }
 
-    // Sell entries & bills
     match /sales/{saleId} {
       allow read, create: if isStaff();
       allow update: if isAccountantOrAdmin();
       allow delete: if isAdmin();
     }
 
-    // Daily business expenses
     match /dailyExpenses/{expenseId} {
       allow read, create, update: if isAccountantOrAdmin();
       allow delete: if isAdmin();
     }
 
-    // Aggregated daily summary docs (Spark plan optimization)
     match /dailyStats/{dateId} {
       allow read: if isAccountantOrAdmin();
       allow create, update: if isStaff();

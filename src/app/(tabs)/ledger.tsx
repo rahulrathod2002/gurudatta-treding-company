@@ -3,11 +3,11 @@ import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import { ChevronRight, Plus, Search, X } from 'lucide-react-native';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
-  Alert,
   FlatList,
   Modal,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -22,6 +22,8 @@ import {
   FieldInput,
   PrimaryButton,
 } from '@/components/ui/FormControls';
+import { useCompany } from '@/context/CompanyContext';
+import { useDialog } from '@/context/DialogContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { partySchema } from '@/schemas/validation';
 import {
@@ -34,6 +36,8 @@ import { formatCurrency, roundMoney } from '@/utils/formatters';
 
 export default function LedgerScreen() {
   const { colors } = useAppTheme();
+  const { activeCompany, activeCompanyId } = useCompany();
+  const { showAlert } = useDialog();
   const [parties, setParties] = useState<Party[]>([]);
   const [cursor, setCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -49,22 +53,23 @@ export default function LedgerScreen() {
   const [type, setType] = useState<PartyType>('Both');
   const [phone, setPhone] = useState('');
   const [villageCity, setVillageCity] = useState('');
+  const [vehicleNumber, setVehicleNumber] = useState('');
   const [gstNumber, setGstNumber] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
 
   const loadParties = useCallback(async () => {
     try {
-      const cached = await getCachedPartiesPreview();
-      if (cached.length > 0) setParties(cached);
-      const page = await fetchPartiesPage();
+      const cached = await getCachedPartiesPreview(activeCompanyId);
+      setParties(cached);
+      const page = await fetchPartiesPage(null, activeCompanyId);
       setParties(page.items);
       setCursor(page.lastDoc);
       setHasMore(page.hasMore);
     } catch {
       // Keep cached
     }
-  }, []);
+  }, [activeCompanyId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -82,7 +87,7 @@ export default function LedgerScreen() {
     if (!hasMore || loadingMore || !cursor) return;
     setLoadingMore(true);
     try {
-      const page = await fetchPartiesPage(cursor);
+      const page = await fetchPartiesPage(cursor, activeCompanyId);
       setParties((prev) => [...prev, ...page.items]);
       setCursor(page.lastDoc);
       setHasMore(page.hasMore);
@@ -99,6 +104,7 @@ export default function LedgerScreen() {
       return (
         p.name.toLowerCase().includes(q) ||
         p.villageCity.toLowerCase().includes(q) ||
+        (p.vehicleNumber ?? '').toLowerCase().includes(q) ||
         p.phone.includes(q)
       );
     });
@@ -121,25 +127,27 @@ export default function LedgerScreen() {
       type,
       phone,
       villageCity,
+      vehicleNumber,
       gstNumber,
       notes,
     });
     if (!parsed.success) {
-      Alert.alert('Validation Error', parsed.error.issues[0]?.message ?? 'Invalid party');
+      showAlert('Validation Error', parsed.error.issues[0]?.message ?? 'Invalid party', 'warning');
       return;
     }
     setSaving(true);
     try {
-      await createParty(parsed.data);
+      await createParty(parsed.data, activeCompanyId);
       setName('');
       setPhone('');
       setVillageCity('');
+      setVehicleNumber('');
       setGstNumber('');
       setNotes('');
       setAddOpen(false);
       await loadParties();
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to create party');
+      showAlert('Error', err instanceof Error ? err.message : 'Failed to create party', 'danger');
     } finally {
       setSaving(false);
     }
@@ -149,7 +157,7 @@ export default function LedgerScreen() {
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top']}>
       <AppHeader
         title="Party Ledger (हिसाब)"
-        subtitle="Receivable & Payable balances"
+        subtitle={`${activeCompany.name} • Balances`}
         rightSlot={
           <Pressable
             onPress={() => setAddOpen(true)}
@@ -189,7 +197,7 @@ export default function LedgerScreen() {
         </View>
 
         <ChipSelector
-          options={['All', 'Supplier', 'Customer', 'Both'] as const}
+          options={['All', 'Supplier', 'Customer', 'Both', 'Labour', 'Driver/Vehicle'] as const}
           value={filterType}
           onChange={setFilterType}
         />
@@ -238,7 +246,9 @@ export default function LedgerScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.partyName, { color: colors.text }]}>{item.name}</Text>
                     <Text style={[styles.partySub, { color: colors.textSecondary }]}>
-                      {item.type} • {item.villageCity} • {item.phone}
+                      {item.type}
+                      {item.vehicleNumber ? ` • ${item.vehicleNumber}` : ''}
+                      {` • ${item.villageCity} • ${item.phone}`}
                     </Text>
                   </View>
                   <View style={styles.rightWrap}>
@@ -247,7 +257,7 @@ export default function LedgerScreen() {
                         {formatCurrency(Math.abs(item.balance))}
                       </Text>
                       <Text style={[styles.balHint, { color: badgeColor }]}>
-                        {isReceivable ? 'Receivable' : isPayable ? 'Payable' : 'Settled'}
+                        {isReceivable ? 'Receivable / Adv' : isPayable ? 'Yet to Pay' : 'Settled'}
                       </Text>
                     </View>
                     <ChevronRight size={18} color={colors.textMuted} />
@@ -273,16 +283,16 @@ export default function LedgerScreen() {
               <X size={20} color={colors.text} />
             </Pressable>
           </View>
-          <View style={styles.modalBody}>
+          <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
             <FieldInput
-              label="Party / Farmer / Trader Name"
+              label="Party / Farmer / Labour / Driver Name"
               value={name}
               onChangeText={setName}
-              placeholder="e.g. Deshmukh Krishi Kendra"
+              placeholder="e.g. Deshmukh Krishi / Ramesh Labour"
             />
             <ChipSelector
               label="Party Type"
-              options={['Supplier', 'Customer', 'Both'] as const}
+              options={['Supplier', 'Customer', 'Both', 'Labour', 'Driver/Vehicle'] as const}
               value={type}
               onChange={setType}
             />
@@ -294,10 +304,17 @@ export default function LedgerScreen() {
               keyboardType="phone-pad"
             />
             <FieldInput
-              label="Village / City"
+              label="Village / City / Area"
               value={villageCity}
               onChangeText={setVillageCity}
               placeholder="e.g. Latur"
+            />
+            <FieldInput
+              label="Vehicle Number (For Drivers / Transporters)"
+              value={vehicleNumber}
+              onChangeText={(v) => setVehicleNumber(v.toUpperCase())}
+              placeholder="e.g. MH12AB1234"
+              autoCapitalize="characters"
             />
             <FieldInput
               label="GSTIN (Optional)"
@@ -310,10 +327,10 @@ export default function LedgerScreen() {
               label="Notes (Optional)"
               value={notes}
               onChangeText={setNotes}
-              placeholder="Bank details or address..."
+              placeholder="Bank details, wage rate, or address..."
             />
             <PrimaryButton title="Create Party" onPress={handleAddParty} loading={saving} />
-          </View>
+          </ScrollView>
         </SafeAreaView>
       </Modal>
     </SafeAreaView>

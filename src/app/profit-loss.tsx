@@ -1,7 +1,18 @@
 import { router, useFocusEffect } from 'expo-router';
-import { ChevronLeft, ChevronRight, Share2 } from 'lucide-react-native';
+import {
+  AlertTriangle,
+  Boxes,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Receipt,
+  Share2,
+  ShoppingCart,
+  TrendingUp,
+} from 'lucide-react-native';
 import React, { useCallback, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/ui/AppHeader';
@@ -13,17 +24,19 @@ import {
   StatTile,
 } from '@/components/ui/FormControls';
 import { useAuth } from '@/context/AuthContext';
+import { useCompany } from '@/context/CompanyContext';
+import { useDialog } from '@/context/DialogContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { shareDailyPnlPdf } from '@/services/pdfService';
 import {
   emptyDailyStats,
-  fetchDailyStats,
-  fetchDailyStatsRange,
+  fetchDetailedPnlReport,
 } from '@/services/tradingService';
-import type { DailyStats } from '@/types/models';
+import type { DetailedPnlReport } from '@/types/models';
 import {
   formatCurrency,
   formatDateDisplay,
+  formatWeight,
   getMonthPrefix,
   getTodayISO,
   roundMoney,
@@ -32,9 +45,31 @@ import {
 
 type PnlMode = 'Single Day' | 'Date Range';
 
+function createEmptyReport(date: string): DetailedPnlReport {
+  return {
+    startDate: date,
+    endDate: date,
+    stats: emptyDailyStats(date),
+    days: [],
+    purchases: [],
+    sales: [],
+    expenses: [],
+    purchasedByUnit: { Quintal: 0, Ton: 0, Kg: 0 },
+    soldByUnit: { Quintal: 0, Ton: 0, Kg: 0 },
+    stockSummary: [],
+    expensesByCategory: [],
+    totalPurchaseOtherCharges: 0,
+    totalPurchaseBalanceDue: 0,
+    totalSaleGstAmount: 0,
+    totalSaleBalanceDue: 0,
+  };
+}
+
 export default function ProfitLossScreen() {
   const { colors } = useAppTheme();
   const { hasRole } = useAuth();
+  const { activeCompany, activeCompanyId } = useCompany();
+  const { showAlert } = useDialog();
   const canAccess = hasRole('admin', 'accountant');
 
   const today = getTodayISO();
@@ -43,29 +78,29 @@ export default function ProfitLossScreen() {
   const [startDate, setStartDate] = useState(`${getMonthPrefix(today)}-01`);
   const [endDate, setEndDate] = useState(today);
 
-  const [stats, setStats] = useState<DailyStats>(emptyDailyStats(today));
-  const [days, setDays] = useState<DailyStats[]>([]);
+  const [report, setReport] = useState<DetailedPnlReport>(() => createEmptyReport(today));
   const [loading, setLoading] = useState(false);
+  const [sharingPdf, setSharingPdf] = useState(false);
+
+  const [showStock, setShowStock] = useState(true);
+  const [showExpenses, setShowExpenses] = useState(true);
+  const [showPurchases, setShowPurchases] = useState(true);
+  const [showSales, setShowSales] = useState(true);
 
   const loadReport = useCallback(async () => {
     if (!canAccess) return;
     setLoading(true);
     try {
-      if (mode === 'Single Day') {
-        const day = await fetchDailyStats(selectedDate);
-        setStats(day);
-        setDays([]);
-      } else {
-        const res = await fetchDailyStatsRange(startDate, endDate);
-        setStats(res.summary);
-        setDays(res.days);
-      }
+      const from = mode === 'Single Day' ? selectedDate : startDate;
+      const to = mode === 'Single Day' ? selectedDate : endDate;
+      const res = await fetchDetailedPnlReport(from, to, activeCompanyId);
+      setReport(res);
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to load P&L');
+      showAlert('Error', err instanceof Error ? err.message : 'Failed to load P&L', 'danger');
     } finally {
       setLoading(false);
     }
-  }, [canAccess, mode, selectedDate, startDate, endDate]);
+  }, [canAccess, mode, selectedDate, startDate, endDate, activeCompanyId, showAlert]);
 
   useFocusEffect(
     useCallback(() => {
@@ -86,6 +121,7 @@ export default function ProfitLossScreen() {
     );
   }
 
+  const { stats, days } = report;
   const grossMargin = roundMoney(stats.totalSales - stats.totalPurchases);
   const netProfitLoss = roundMoney(grossMargin - stats.totalExpenses);
   const maxBar = Math.max(stats.totalSales, stats.totalPurchases, stats.totalExpenses, 1);
@@ -95,11 +131,26 @@ export default function ProfitLossScreen() {
       ? formatDateDisplay(selectedDate)
       : `${formatDateDisplay(startDate)} to ${formatDateDisplay(endDate)}`;
 
+  const unitRows = (['Ton', 'Quintal', 'Kg'] as const).filter(
+    (u) => report.soldByUnit[u] > 0 || report.purchasedByUnit[u] > 0
+  );
+
+  const handleSharePdf = async () => {
+    setSharingPdf(true);
+    try {
+      await shareDailyPnlPdf('Daily Loss & Profit Report', dateLabel, report, activeCompany);
+    } catch (e) {
+      showAlert('PDF Error', e instanceof Error ? e.message : 'PDF failed', 'danger');
+    } finally {
+      setSharingPdf(false);
+    }
+  };
+
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top']}>
       <AppHeader
         title="Loss & Profit (P&L)"
-        subtitle="Spark aggregated daily summary"
+        subtitle={`${activeCompany.name} • Detailed P&L`}
         onBack={() => router.back()}
       />
 
@@ -191,7 +242,7 @@ export default function ProfitLossScreen() {
             {formatCurrency(netProfitLoss)}
           </Text>
           <Text style={[styles.grossSub, { color: colors.textSecondary }]}>
-            Gross Trading Margin (Sales − Purchases): {formatCurrency(grossMargin)}
+            Gross Margin (Sales − Purchases): {formatCurrency(grossMargin)}
           </Text>
         </Card>
 
@@ -200,13 +251,13 @@ export default function ProfitLossScreen() {
             label="Total Sales"
             value={formatCurrency(stats.totalSales)}
             tone="success"
-            sublabel={`${stats.salesCount} invoices`}
+            sublabel={`${stats.salesCount} bills • Due ${formatCurrency(report.totalSaleBalanceDue)}`}
           />
           <StatTile
             label="Total Purchases"
             value={formatCurrency(stats.totalPurchases)}
             tone="accent"
-            sublabel={`${stats.purchaseCount} bills`}
+            sublabel={`${stats.purchaseCount} bills • Due ${formatCurrency(report.totalPurchaseBalanceDue)}`}
           />
           <StatTile
             label="Daily Expenses"
@@ -215,12 +266,40 @@ export default function ProfitLossScreen() {
             sublabel={`${stats.expenseCount} entries`}
           />
           <StatTile
-            label="Gross Margin"
-            value={formatCurrency(grossMargin)}
-            tone={grossMargin >= 0 ? 'success' : 'danger'}
+            label="GST & Charges"
+            value={formatCurrency(report.totalSaleGstAmount)}
+            tone="default"
+            sublabel={`Pur. charges: ${formatCurrency(report.totalPurchaseOtherCharges)}`}
           />
         </View>
 
+        {/* Quantity Sold & Purchased by Unit */}
+        <Card>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Total Quantity (Sold vs Purchased)
+          </Text>
+          {unitRows.length === 0 ? (
+            <Text style={[styles.emptyLine, { color: colors.textMuted }]}>
+              No commodity weight movement in this period.
+            </Text>
+          ) : (
+            unitRows.map((u) => (
+              <View key={u} style={[styles.unitRow, { borderTopColor: colors.border }]}>
+                <Text style={[styles.unitName, { color: colors.text }]}>{u}</Text>
+                <View style={styles.unitMetrics}>
+                  <Text style={[styles.unitVal, { color: colors.accent }]}>
+                    In: {formatWeight(report.purchasedByUnit[u], u)}
+                  </Text>
+                  <Text style={[styles.unitVal, { color: colors.success }]}>
+                    Sold: {formatWeight(report.soldByUnit[u], u)}
+                  </Text>
+                </View>
+              </View>
+            ))
+          )}
+        </Card>
+
+        {/* Visual Breakdown */}
         <Card>
           <Text style={[styles.cardTitle, { color: colors.text }]}>Visual Breakdown</Text>
           {[
@@ -249,19 +328,257 @@ export default function ProfitLossScreen() {
         </Card>
 
         <PrimaryButton
-          title="Share Daily Report PDF"
-          onPress={() =>
-            shareDailyPnlPdf('Daily Loss & Profit Report', dateLabel, stats).catch((e) =>
-              Alert.alert('PDF Error', e instanceof Error ? e.message : 'PDF failed')
-            )
-          }
+          title={sharingPdf ? 'Generating Detailed PDF...' : 'Share Full Detailed P&L PDF'}
+          onPress={handleSharePdf}
+          loading={sharingPdf}
           variant="accent"
           icon={<Share2 size={18} color="#FFFFFF" />}
         />
 
+        {/* 1. Stock Gone, Remaining & Shortage */}
+        <Card>
+          <Pressable
+            onPress={() => setShowStock((v) => !v)}
+            style={styles.sectionToggle}>
+            <View style={styles.sectionHeadLeft}>
+              <Boxes size={18} color={colors.primary} />
+              <Text style={[styles.cardTitle, { color: colors.text }]}>
+                Stock Gone, Remaining &amp; Shortage ({report.stockSummary.length})
+              </Text>
+            </View>
+            {showStock ? (
+              <ChevronUp size={18} color={colors.textMuted} />
+            ) : (
+              <ChevronDown size={18} color={colors.textMuted} />
+            )}
+          </Pressable>
+
+          {showStock ? (
+            report.stockSummary.length === 0 ? (
+              <Text style={[styles.emptyLine, { color: colors.textMuted }]}>
+                No inventory items recorded yet.
+              </Text>
+            ) : (
+              report.stockSummary.map((row) => {
+                const shortage = row.shortageQty > 0 || row.remainingStock <= 0;
+                return (
+                  <View key={row.itemId} style={[styles.detailCard, { borderTopColor: colors.border }]}>
+                    <View style={styles.detailTop}>
+                      <Text style={[styles.detailTitle, { color: colors.text }]}>
+                        {row.itemName} ({row.unit})
+                      </Text>
+                      <View
+                        style={[
+                          styles.badge,
+                          {
+                            backgroundColor: shortage
+                              ? colors.dangerSoft
+                              : row.isLowOrOutOfStock
+                                ? colors.warningSoft
+                                : colors.successSoft,
+                          },
+                        ]}>
+                        {shortage ? <AlertTriangle size={12} color={colors.danger} /> : null}
+                        <Text
+                          style={[
+                            styles.badgeText,
+                            {
+                              color: shortage
+                                ? colors.danger
+                                : row.isLowOrOutOfStock
+                                  ? colors.warning
+                                  : colors.success,
+                            },
+                          ]}>
+                          {row.shortageQty > 0
+                            ? `Shortage ${formatWeight(row.shortageQty, row.unit)}`
+                            : row.remainingStock <= 0
+                              ? 'Out of Stock'
+                              : `Rem: ${formatWeight(row.remainingStock, row.unit)}`}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.kvGrid}>
+                      <Text style={[styles.kvItem, { color: colors.textSecondary }]}>
+                        Purchased: <Text style={{ color: colors.accent, fontWeight: '700' }}>{formatWeight(row.purchasedQty, row.unit)}</Text> ({row.purchaseBillsCount} bills)
+                      </Text>
+                      <Text style={[styles.kvItem, { color: colors.textSecondary }]}>
+                        Gone/Sold: <Text style={{ color: colors.success, fontWeight: '700' }}>{formatWeight(row.soldQty, row.unit)}</Text> ({row.salesBillsCount} bills)
+                      </Text>
+                      <Text style={[styles.kvItem, { color: colors.textSecondary }]}>
+                        Period Net: <Text style={{ color: row.periodNetQty >= 0 ? colors.success : colors.danger, fontWeight: '700' }}>
+                          {row.periodNetQty > 0 ? '+' : ''}{formatWeight(row.periodNetQty, row.unit)}
+                        </Text>
+                      </Text>
+                      <Text style={[styles.kvItem, { color: colors.textSecondary }]}>
+                        Remaining: <Text style={{ color: colors.text, fontWeight: '800' }}>{formatWeight(row.remainingStock, row.unit)}</Text>
+                      </Text>
+                    </View>
+                  </View>
+                );
+              })
+            )
+          ) : null}
+        </Card>
+
+        {/* 2. Expenses Details */}
+        <Card>
+          <Pressable
+            onPress={() => setShowExpenses((v) => !v)}
+            style={styles.sectionToggle}>
+            <View style={styles.sectionHeadLeft}>
+              <Receipt size={18} color={colors.danger} />
+              <Text style={[styles.cardTitle, { color: colors.text }]}>
+                Expense Details ({report.expenses.length})
+              </Text>
+            </View>
+            {showExpenses ? (
+              <ChevronUp size={18} color={colors.textMuted} />
+            ) : (
+              <ChevronDown size={18} color={colors.textMuted} />
+            )}
+          </Pressable>
+
+          {showExpenses ? (
+            report.expenses.length === 0 ? (
+              <Text style={[styles.emptyLine, { color: colors.textMuted }]}>
+                No expenses recorded in this period.
+              </Text>
+            ) : (
+              <View style={styles.subSection}>
+                {report.expensesByCategory.map((cat) => (
+                  <View key={cat.category} style={[styles.catRow, { borderTopColor: colors.border }]}>
+                    <Text style={[styles.catName, { color: colors.text }]}>
+                      {cat.category} ({cat.count})
+                    </Text>
+                    <Text style={[styles.catAmt, { color: colors.danger }]}>
+                      {formatCurrency(cat.totalAmount)}
+                    </Text>
+                  </View>
+                ))}
+
+                <Text style={[styles.subHeading, { color: colors.textMuted }]}>
+                  ITEMIZED EXPENSES
+                </Text>
+                {report.expenses.map((e) => (
+                  <View key={e.id} style={[styles.detailCard, { borderTopColor: colors.border }]}>
+                    <View style={styles.detailTop}>
+                      <Text style={[styles.detailTitle, { color: colors.text }]}>
+                        {e.category} • {e.paymentMode}
+                      </Text>
+                      <Text style={[styles.detailAmt, { color: colors.danger }]}>
+                        {formatCurrency(e.amount)}
+                      </Text>
+                    </View>
+                    <Text style={[styles.detailSub, { color: colors.textSecondary }]}>
+                      {e.description}
+                    </Text>
+                    <Text style={[styles.detailMeta, { color: colors.textMuted }]}>
+                      {formatDateDisplay(e.date)} • {e.createdByName}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )
+          ) : null}
+        </Card>
+
+        {/* 3. Detailed Purchase Register */}
+        <Card>
+          <Pressable
+            onPress={() => setShowPurchases((v) => !v)}
+            style={styles.sectionToggle}>
+            <View style={styles.sectionHeadLeft}>
+              <ShoppingCart size={18} color={colors.accent} />
+              <Text style={[styles.cardTitle, { color: colors.text }]}>
+                Purchase Entries ({report.purchases.length})
+              </Text>
+            </View>
+            {showPurchases ? (
+              <ChevronUp size={18} color={colors.textMuted} />
+            ) : (
+              <ChevronDown size={18} color={colors.textMuted} />
+            )}
+          </Pressable>
+
+          {showPurchases ? (
+            report.purchases.length === 0 ? (
+              <Text style={[styles.emptyLine, { color: colors.textMuted }]}>
+                No purchase bills in this period.
+              </Text>
+            ) : (
+              report.purchases.map((p) => (
+                <View key={p.id} style={[styles.detailCard, { borderTopColor: colors.border }]}>
+                  <View style={styles.detailTop}>
+                    <Text style={[styles.detailTitle, { color: colors.primary }]}>
+                      {p.billNumber} • {p.partyName}
+                    </Text>
+                    <Text style={[styles.detailAmt, { color: colors.accent }]}>
+                      {formatCurrency(p.totalAmount)}
+                    </Text>
+                  </View>
+                  <Text style={[styles.detailSub, { color: colors.text }]}>
+                    {p.stocking} • {formatWeight(p.weightOfLoad, p.unit)} @ {formatCurrency(p.rate)}
+                  </Text>
+                  <Text style={[styles.detailMeta, { color: colors.textMuted }]}>
+                    {formatDateDisplay(p.date)} • {p.vehicleNumber} • Paid {formatCurrency(p.paidAmount)} • Due {formatCurrency(p.balanceAmount)}
+                  </Text>
+                </View>
+              ))
+            )
+          ) : null}
+        </Card>
+
+        {/* 4. Detailed Sales Register */}
+        <Card>
+          <Pressable
+            onPress={() => setShowSales((v) => !v)}
+            style={styles.sectionToggle}>
+            <View style={styles.sectionHeadLeft}>
+              <TrendingUp size={18} color={colors.success} />
+              <Text style={[styles.cardTitle, { color: colors.text }]}>
+                Sell Entries ({report.sales.length})
+              </Text>
+            </View>
+            {showSales ? (
+              <ChevronUp size={18} color={colors.textMuted} />
+            ) : (
+              <ChevronDown size={18} color={colors.textMuted} />
+            )}
+          </Pressable>
+
+          {showSales ? (
+            report.sales.length === 0 ? (
+              <Text style={[styles.emptyLine, { color: colors.textMuted }]}>
+                No sell bills in this period.
+              </Text>
+            ) : (
+              report.sales.map((s) => (
+                <View key={s.id} style={[styles.detailCard, { borderTopColor: colors.border }]}>
+                  <View style={styles.detailTop}>
+                    <Text style={[styles.detailTitle, { color: colors.success }]}>
+                      {s.billNumber} • {s.partyName}
+                    </Text>
+                    <Text style={[styles.detailAmt, { color: colors.success }]}>
+                      {formatCurrency(s.totalAmount)}
+                    </Text>
+                  </View>
+                  <Text style={[styles.detailSub, { color: colors.text }]}>
+                    {s.particular} • HSN {s.hsnCode} • {formatWeight(s.weightOfLoad, s.unit)} @ {formatCurrency(s.rate)}
+                  </Text>
+                  <Text style={[styles.detailMeta, { color: colors.textMuted }]}>
+                    {formatDateDisplay(s.date)} • {s.vehicleNumber} • GST {formatCurrency(s.gstAmount)} • Recvd {formatCurrency(s.receivedAmount)} • Due {formatCurrency(s.balanceAmount)}
+                  </Text>
+                </View>
+              ))
+            )
+          ) : null}
+        </Card>
+
         {days.length > 0 ? (
           <Card>
-            <Text style={[styles.cardTitle, { color: colors.text }]}>Day-by-Day Breakdown</Text>
+            <Text style={[styles.cardTitle, { color: colors.text }]}>Day-by-Day Net P&amp;L</Text>
             {days.map((d) => {
               const dayNet = roundMoney(d.totalSales - d.totalPurchases - d.totalExpenses);
               return (
@@ -309,13 +626,58 @@ const styles = StyleSheet.create({
   netValue: { fontSize: 30, fontWeight: '800', fontVariant: ['tabular-nums'] },
   grossSub: { fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  cardTitle: { fontSize: 16, fontWeight: '800' },
+  cardTitle: { fontSize: 15, fontWeight: '800', flex: 1 },
+  emptyLine: { fontSize: 13 },
+  unitRow: {
+    borderTopWidth: 1,
+    paddingTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  unitName: { fontSize: 14, fontWeight: '800' },
+  unitMetrics: { flexDirection: 'row', gap: 14 },
+  unitVal: { fontSize: 13, fontWeight: '800', fontVariant: ['tabular-nums'] },
   barRow: { gap: 5 },
   barTop: { flexDirection: 'row', justifyContent: 'space-between' },
   barName: { fontSize: 13, fontWeight: '600' },
   barVal: { fontSize: 13, fontWeight: '800', fontVariant: ['tabular-nums'] },
   track: { height: 10, borderRadius: 99, overflow: 'hidden' },
   fill: { height: '100%', borderRadius: 99 },
+  sectionToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  sectionHeadLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
+  detailCard: { borderTopWidth: 1, paddingTop: 10, gap: 4 },
+  detailTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  detailTitle: { fontSize: 13, fontWeight: '800', flex: 1 },
+  detailAmt: { fontSize: 14, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  detailSub: { fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  detailMeta: { fontSize: 11, fontVariant: ['tabular-nums'] },
+  badge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  badgeText: { fontSize: 11, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  kvGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },
+  kvItem: { width: '48%', fontSize: 12, fontVariant: ['tabular-nums'] },
+  subSection: { gap: 8 },
+  catRow: {
+    borderTopWidth: 1,
+    paddingTop: 8,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  catName: { fontSize: 13, fontWeight: '700' },
+  catAmt: { fontSize: 13, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  subHeading: { fontSize: 11, fontWeight: '800', letterSpacing: 0.6, marginTop: 6 },
   dayItem: {
     borderTopWidth: 1,
     paddingTop: 10,
